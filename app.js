@@ -80,7 +80,7 @@
     $('appShell').hidden = false;
     $('profileName').textContent = user.username;
     $('profileAvatar').textContent = user.username.slice(0, 1).toUpperCase();
-    $('adminNav').hidden = !user.isAdmin;
+    $('settingsUsersBtn').hidden = !user.isAdmin;
     await render();
     const importKey = `giftarino.imported.${user.id}`;
     let oldGifts = [];
@@ -134,6 +134,22 @@
     currentUser = null;
     authMode = 'login';
     showAuth();
+  });
+  function setSettingsMenu(open) {
+    $('settingsMenu').hidden = !open;
+    $('settingsToggle').setAttribute('aria-expanded', String(open));
+  }
+  $('settingsToggle').addEventListener('click', () => setSettingsMenu($('settingsMenu').hidden));
+  $('settingsUsersBtn').addEventListener('click', () => {
+    if (!currentUser?.isAdmin) return;
+    state.view = 'admin';
+    state.selectingGifts = false;
+    state.selectedGiftIds.clear();
+    setSettingsMenu(false);
+    render();
+  });
+  document.addEventListener('click', event => {
+    if (!event.target.closest('#settingsPanel')) setSettingsMenu(false);
   });
   $('exportBtn').addEventListener('click', async () => {
     try {

@@ -14,7 +14,7 @@ RUN groupadd --system --gid 10001 giftarino \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --requirement requirements.txt
 
-COPY --chown=giftarino:giftarino server.py index.html styles.css app.js export-local.html export-local.css export-local.js ./
+COPY --chown=giftarino:giftarino server.py index.html styles.css app.js favicon.svg export-local.html export-local.css export-local.js ./
 
 USER giftarino
 EXPOSE 8000

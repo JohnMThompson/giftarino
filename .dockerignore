@@ -1,0 +1,11 @@
+.git
+.agents
+.aws
+.codex
+.venv
+README.md
+*.log
+.env*
+!.env.example
+data
+__pycache__

@@ -1,0 +1,11 @@
+services:
+  giftarino:
+    networks:
+      web:
+        aliases:
+          - giftarino-frontend
+
+networks:
+  web:
+    name: web
+    external: true

@@ -1,0 +1,296 @@
+(() => {
+  'use strict';
+  let csrfToken = '';
+  let currentUser = null;
+  let authenticated = false;
+  let authMode = 'login';
+  let signupAllowed = true;
+  const knownGiftIds = new Set();
+  function localGet(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+  function localSet(key, value) { try { localStorage.setItem(key, value); } catch (_) { /* local persistence is optional for the signed-in app */ } }
+  async function refreshCsrf() {
+    const response = await fetch('/api/csrf', { credentials: 'same-origin' });
+    const data = await response.json();
+    csrfToken = data.csrfToken;
+    signupAllowed = data.allowSignup;
+  }
+  async function api(path, options = {}) {
+    const method = options.method || 'GET';
+    const headers = { Accept: 'application/json' };
+    if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) headers['X-CSRFToken'] = csrfToken;
+    const response = await fetch(path, { method, headers, credentials: 'same-origin', body: options.body === undefined ? undefined : JSON.stringify(options.body) });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 400 && !options.csrfRetried && data.error?.includes('session expired')) {
+      await refreshCsrf();
+      return api(path, { ...options, csrfRetried: true });
+    }
+    if (response.status === 401 && authenticated) {
+      authenticated = false;
+      showAuth('Your session ended. Sign in again to continue.');
+    }
+    if (response.status === 403 && data.code === 'password_change_required') {
+      showPasswordScreen();
+      throw new Error(data.error);
+    }
+    if (!response.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+    return data;
+  }
+  // All gift persistence goes through the authenticated API; browser localStorage is only read for one-time import.
+  const store = {
+    async all() { const gifts = await api('/api/gifts'); knownGiftIds.clear(); gifts.forEach(gift => knownGiftIds.add(gift.id)); return gifts; },
+    async save(gift) {
+      const exists = knownGiftIds.has(gift.id);
+      const saved = await api(exists ? `/api/gifts/${encodeURIComponent(gift.id)}` : '/api/gifts', { method: exists ? 'PUT' : 'POST', body: gift });
+      knownGiftIds.add(saved.id);
+      return saved;
+    },
+    async remove(id) { await api(`/api/gifts/${encodeURIComponent(id)}`, { method: 'DELETE' }); knownGiftIds.delete(id); }
+  };
+  const $ = id => document.getElementById(id);
+  function showAuth(message = '') {
+    if (!signupAllowed && authMode === 'register') authMode = 'login';
+    authenticated = false;
+    $('appShell').hidden = true;
+    $('passwordScreen').hidden = true;
+    $('authScreen').hidden = false;
+    $('authError').textContent = message;
+    $('authError').hidden = !message;
+    $('authTitle').textContent = authMode === 'login' ? 'Sign in' : 'Create an account';
+    $('authEyebrow').textContent = authMode === 'login' ? 'YOUR GIFT LIST' : 'GETTING STARTED';
+    $('authCopy').textContent = authMode === 'login' ? 'Sign in to see your saved gifts.' : 'Create an account. If you forget your password, the server admin will need to reset it.';
+    $('authSubmit').textContent = authMode === 'login' ? 'Sign in' : 'Create account';
+    $('authPassword').autocomplete = authMode === 'login' ? 'current-password' : 'new-password';
+    $('authSwitch').hidden = !signupAllowed;
+    $('authSwitch').innerHTML = authMode === 'login' ? 'New here? <button type="button" id="authToggle">Create an account</button>' : 'Already have an account? <button type="button" id="authToggle">Sign in</button>';
+    if (signupAllowed) $('authToggle').addEventListener('click', () => { authMode = authMode === 'login' ? 'register' : 'login'; showAuth(); });
+  }
+  function showPasswordScreen() {
+    authenticated = true;
+    $('authScreen').hidden = true;
+    $('appShell').hidden = true;
+    $('passwordScreen').hidden = false;
+  }
+  async function openApp(user) {
+    currentUser = user;
+    authenticated = true;
+    if (user.mustChangePassword) { showPasswordScreen(); return; }
+    $('authScreen').hidden = true;
+    $('passwordScreen').hidden = true;
+    $('appShell').hidden = false;
+    $('profileName').textContent = user.username;
+    $('profileAvatar').textContent = user.username.slice(0, 1).toUpperCase();
+    $('adminNav').hidden = !user.isAdmin;
+    await render();
+    const importKey = `giftarino.imported.${user.id}`;
+    let oldGifts = [];
+    try { oldGifts = JSON.parse(localGet('giftarino.gifts') || '[]'); } catch (_) { oldGifts = []; }
+    $('importNotice').hidden = localGet(importKey) === 'yes' || !Array.isArray(oldGifts) || oldGifts.length === 0;
+    $('importGifts').onclick = async () => {
+      try {
+        const result = await api('/api/gifts/import', { method: 'POST', body: { gifts: oldGifts } });
+        localSet(importKey, 'yes');
+        $('importNotice').hidden = true;
+        await render();
+        alert(`Imported ${result.imported} gift${result.imported === 1 ? '' : 's'}.`);
+      } catch (error) { alert(error.message); }
+    };
+    $('skipImport').onclick = () => { localSet(importKey, 'yes'); $('importNotice').hidden = true; };
+  }
+  $('authForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = $('authSubmit');
+    button.disabled = true;
+    $('authError').hidden = true;
+    try {
+      const route = authMode === 'login' ? '/api/login' : '/api/register';
+      const user = await api(route, { method: 'POST', body: { username: $('authUsername').value.trim(), password: $('authPassword').value } });
+      await refreshCsrf();
+      $('authPassword').value = '';
+      await openApp(user);
+    } catch (error) { showAuth(error.message); }
+    finally { button.disabled = false; }
+  });
+  $('passwordForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    $('passwordSubmit').disabled = true;
+    $('passwordError').hidden = true;
+    try {
+      const user = await api('/api/change-password', { method: 'POST', body: {
+        currentPassword: $('currentPassword').value,
+        newPassword: $('newPassword').value
+      }});
+      $('currentPassword').value = '';
+      $('newPassword').value = '';
+      await refreshCsrf();
+      await openApp(user);
+    } catch (error) {
+      $('passwordError').textContent = error.message;
+      $('passwordError').hidden = false;
+    } finally { $('passwordSubmit').disabled = false; }
+  });
+  $('logoutBtn').addEventListener('click', async () => {
+    try { await api('/api/logout', { method: 'POST', body: {} }); } catch (_) {}
+    currentUser = null;
+    authMode = 'login';
+    showAuth();
+  });
+  $('exportBtn').addEventListener('click', async () => {
+    try {
+      const gifts = await store.all();
+      const blob = new Blob([JSON.stringify({ format: 'giftarino', version: 1, gifts }, null, 2)], { type: 'application/json' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `giftarino-gifts-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(link.href);
+    } catch (error) { alert(error.message); }
+  });
+  $('importFileBtn').addEventListener('click', () => $('giftImportFile').click());
+  $('giftImportFile').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const gifts = Array.isArray(data) ? data : data?.gifts;
+      if (!Array.isArray(gifts) || gifts.length > 500) throw new Error('Choose a Giftarino JSON file with up to 500 gifts.');
+      const result = await api('/api/gifts/import', { method: 'POST', body: { gifts } });
+      await render();
+      alert(`Imported ${result.imported} gift${result.imported === 1 ? '' : 's'}. Existing gifts were kept.`);
+    } catch (error) { alert(error.message || 'Could not read that gift file.'); }
+    finally { event.target.value = ''; }
+  });
+  const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  const splitNames = value => value.split(',').map(name => name.trim()).filter(Boolean);
+  const state = { view: 'ideas', search: '', recipient: '', status: '' };
+  const dialog = $('giftDialog');
+  const views = {
+    ideas: { crumb:'GIFT IDEAS', title:'Gift ideas', eyebrow:'YOUR GIFT LIST', subtitle:'Save ideas here as they come to you.', section:'All gift ideas', sectionSub:'Gifts you’re considering for family and friends.' },
+    people: { crumb:'BY PEOPLE', title:'Gifts by people', eyebrow:'WHO’S GIVING WHAT TO WHOM', subtitle:'See how gifts are shared between recipients and the people giving them.', section:'The people in your plans', sectionSub:'Each gift, gathered by recipient and giver.' },
+    shops: { crumb:'SHOPPING LIST', title:'Shopping list', eyebrow:'WHERE TO SHOP', subtitle:'See which gifts you can pick up at each shop.', section:'Shops', sectionSub:'Gift ideas grouped by store or online shop.' },
+    wrapping: { crumb:'WRAPPING PLANNER', title:'Wrapping planner', eyebrow:'WRAPPING SUPPLIES', subtitle:'See what kind of wrapping each gift needs.', section:'Wrapping plans', sectionSub:'Gifts grouped by wrapping type and size.' },
+    admin: { crumb:'USERS', title:'User accounts', eyebrow:'ACCOUNT ADMIN', subtitle:'Add accounts for people who need a Giftarino list.', section:'Users', sectionSub:'Accounts on this Giftarino server.' }
+  };
+  const allPeople = gifts => [...new Set(gifts.flatMap(g => g.recipients))].sort((a,b) => a.localeCompare(b));
+  function filtered(gifts) {
+    return gifts.filter(g => {
+      const haystack = [g.name, g.comments, g.shop, g.event, g.wrapType, ...g.recipients, ...g.givers].join(' ').toLowerCase();
+      const inView = state.view !== 'shops' || ['Plan','Bought'].includes(g.status);
+      return inView && (!state.search || haystack.includes(state.search.toLowerCase())) && (!state.recipient || g.recipients.includes(state.recipient)) && (!state.status || g.status === state.status);
+    });
+  }
+  const nameCell = arr => arr.length ? `<div class="person-pills">${arr.map(n=>`<span class="pill">${escapeHTML(n)}</span>`).join('')}</div>` : '<span class="muted">—</span>';
+  const wrapIcons = { 'Gift bag':'🛍️', 'Wrapped Gift':'🎁', Envelope:'✉️', Other:'✨', 'Wrapping to decide':'❔' };
+  const wrapIcon = label => {
+    const type = label.split(' · ')[0];
+    return wrapIcons[type] || wrapIcons['Wrapping to decide'];
+  };
+  function statusPill(status) { return `<span class="status ${status.toLowerCase()}">${escapeHTML(status)}</span>`; }
+  function actions(g) { return `<div class="row-actions"><button data-edit="${escapeHTML(g.id)}" aria-label="Edit ${escapeHTML(g.name)}" title="Edit">✎</button><button data-delete="${escapeHTML(g.id)}" aria-label="Delete ${escapeHTML(g.name)}" title="Delete">×</button></div>`; }
+  function empty(title, message) { return `<div class="empty-state"><div class="empty-icon">✳</div><h3>${title}</h3><p>${message}</p><button class="primary-btn" data-add><span>＋</span> Add a gift idea</button></div>`; }
+  function ideaView(gifts) {
+    if (!gifts.length) return empty(state.search || state.recipient || state.status ? 'No matching gifts' : 'No gift ideas yet', state.search || state.recipient || state.status ? 'Try changing your search or filters.' : 'Add a gift idea to get started.');
+    return `<div class="table-scroll"><table class="gift-table"><thead><tr><th>Gift idea</th><th>Event</th><th>Recipient(s)</th><th>From</th><th>Shop</th><th>Wrapping</th><th>Status</th><th></th></tr></thead><tbody>${gifts.map(g=>`<tr><td><div class="gift-name">${escapeHTML(g.name)}</div>${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}</td><td>${escapeHTML(g.event||'—')}</td><td>${nameCell(g.recipients)}</td><td>${nameCell(g.givers)}</td><td>${escapeHTML(g.shop||'—')}</td><td>${g.wrapType?`${escapeHTML(g.wrapType)}${g.wrapSize?`<div class="gift-detail">${escapeHTML(g.wrapSize)}</div>`:''}`:'<span class="muted">—</span>'}</td><td>${statusPill(g.status)}</td><td>${actions(g)}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  function groupedView(gifts, type) {
+    if (type === 'people') return peopleView(gifts);
+    const groups = new Map();
+    gifts.forEach(g => {
+      const labels = type === 'shops' ? [g.shop || 'Shop to decide'] : [g.wrapType ? `${g.wrapType}${g.wrapSize ? ` · ${g.wrapSize}` : ''}` : 'Wrapping to decide'];
+      labels.forEach(label => { if (!groups.has(label)) groups.set(label, []); groups.get(label).push(g); });
+    });
+    if (!groups.size) return empty(type === 'shops' ? 'Nothing to shop for yet' : 'No wrapping plans yet', type === 'shops' ? 'Set a gift to Plan or Bought and add a shop to see it here.' : 'Add a gift idea and it’ll show up here.');
+    return `<div class="group-list">${[...groups].sort((a,b)=>a[0].localeCompare(b[0])).map(([label,items])=>`<div class="group-block"><div class="group-title">${type==='shops'?'⌖':`${wrapIcon(label)} ${escapeHTML(label)}`} <span class="pill">${items.length} ${items.length===1?'gift':'gifts'}</span></div>${type==='shops'?['Plan','Bought'].map(status=>{const statusItems=items.filter(g=>g.status===status);return statusItems.length?`<section class="shop-status-group"><h3 class="shop-status-title">${statusPill(status)}<span>${statusItems.length}</span></h3><div class="group-gifts">${statusItems.map(g=>`<article class="mini-card"><div><div class="gift-name">${escapeHTML(g.name)}</div>${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}<div class="mini-meta">${g.event?`<span class="pill">${escapeHTML(g.event)}</span>`:''}${g.recipients.map(n=>`<span class="pill">For ${escapeHTML(n)}</span>`).join('')}${g.givers.map(n=>`<span class="pill">From ${escapeHTML(n)}</span>`).join('')}</div></div><div class="shop-card-actions">${status==='Plan'?`<button class="bought-btn" data-mark-bought="${escapeHTML(g.id)}">✓ Mark bought</button>`:''}${actions(g)}</div></article>`).join('')}</div></section>`:''}).join(''):`<div class="group-gifts">${items.map(g=>`<article class="mini-card"><div><div class="gift-name">${escapeHTML(g.name)}</div>${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}<div class="mini-meta">${g.event?`<span class="pill">${escapeHTML(g.event)}</span>`:''}${g.recipients.map(n=>`<span class="pill">For ${escapeHTML(n)}</span>`).join('')}${g.givers.map(n=>`<span class="pill">From ${escapeHTML(n)}</span>`).join('')}${statusPill(g.status)}</div>${type==='wrapping'&&label==='Wrapping to decide'?`<div class="quick-wrap"><span>Choose wrapping:</span>${['Gift bag','Wrapped Gift','Envelope','Other'].map(w=>`<button data-wrap-type="${escapeHTML(w)}" data-wrap-gift="${escapeHTML(g.id)}" title="${escapeHTML(wrapIcon(w))} ${escapeHTML(w)}">${wrapIcon(w)} <span>${escapeHTML(w)}</span></button>`).join('')}</div>`:''}${type==='wrapping'&&label==='Gift bag'&&!g.wrapSize?`<div class="quick-wrap quick-size"><span>Choose bag size:</span>${['Small','Medium','Large'].map(size=>`<button data-wrap-size="${size}" data-wrap-gift="${escapeHTML(g.id)}">${size}</button>`).join('')}</div>`:''}</div>${actions(g)}</article>`).join('')}</div>`}</div>`).join('')}</div>`;
+  }
+  function peopleView(gifts) {
+    if (!gifts.length) return empty('No recipients yet', 'Add a gift idea and it’ll show up here.');
+    const groups = new Map();
+    gifts.forEach(g => {
+      // Shared gifts stay together under the full recipient combination.
+      const recipients = g.recipients.length ? [...g.recipients].sort((a,b)=>a.localeCompare(b)).join(' & ') : 'No recipient yet';
+      const giver = g.givers.length ? [...g.givers].sort((a,b)=>a.localeCompare(b)).join(' & ') : 'Giver to decide';
+      if (!groups.has(recipients)) groups.set(recipients, new Map());
+      if (!groups.get(recipients).has(giver)) groups.get(recipients).set(giver, []);
+      groups.get(recipients).get(giver).push(g);
+    });
+    return `<div class="group-list">${[...groups].sort((a,b)=>a[0].localeCompare(b[0])).map(([recipients,byGiver])=>`<div class="group-block"><div class="group-title">♧ ${escapeHTML(recipients)} <span class="pill">${[...byGiver.values()].reduce((n,items)=>n+items.length,0)} gifts</span></div>${[...byGiver].sort((a,b)=>a[0].localeCompare(b[0])).map(([giver,items])=>`<section class="giver-subsection"><h3 class="giver-title">From ${escapeHTML(giver)}</h3><div class="group-gifts">${items.map(g=>`<article class="mini-card"><div><div class="gift-name">${escapeHTML(g.name)}</div>${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}<div class="mini-meta">${g.event?`<span class="pill">${escapeHTML(g.event)}</span>`:''}${statusPill(g.status)}</div></div>${actions(g)}</article>`).join('')}</div></section>`).join('')}</div>`).join('')}</div>`;
+  }
+  async function adminView() {
+    const users = await api('/api/admin/users');
+    return `<div class="admin-page"><section class="admin-box"><div class="admin-box-head"><h3>Add a user</h3><p>Create an account and share the temporary password with them. They’ll choose a new password at first sign-in.</p></div><form id="adminCreateForm" class="admin-create-form"><label>Username<input id="newUsername" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.-]{3,32}" placeholder="e.g. Jen"></label><label>Temporary password<input id="newTemporaryPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="At least 12 characters"></label><button class="primary-btn" type="submit">Add user</button><p id="adminError" class="auth-error" role="alert" hidden></p></form></section><section class="admin-box"><div class="admin-box-head"><h3>Current users</h3><p>${users.length} ${users.length===1?'account':'accounts'}</p></div><div class="admin-user-list">${users.map(user=>`<article class="admin-user"><div class="avatar">${escapeHTML(user.username.slice(0,1).toUpperCase())}</div><div class="admin-user-name"><strong>${escapeHTML(user.username)}</strong><small>${user.isAdmin?'Administrator':'User'} · Added ${escapeHTML(user.createdAt.slice(0,10))}</small></div>${user.mustChangePassword?'<span class="status planning">Password setup pending</span>':'<span class="status bought">Active</span>'}</article>`).join('')}</div></section></div>`;
+  }
+  async function render() {
+    const gifts = await store.all(), current = views[state.view];
+    $('crumb').textContent=current.crumb; $('pageTitle').textContent=current.title; $('eyebrow').textContent=current.eyebrow; $('pageSubtitle').textContent=current.subtitle; $('sectionTitle').textContent=current.section; $('sectionSubtitle').textContent=current.sectionSub;
+    const people=allPeople(gifts); $('ideaNavCount').textContent=gifts.length;
+    $('filterRecipient').innerHTML='<option value="">Everyone</option>'+people.map(n=>`<option ${n===state.recipient?'selected':''}>${escapeHTML(n)}</option>`).join('');
+    $('shopOptions').innerHTML=[...new Set(gifts.map(g=>g.shop).filter(Boolean))].sort().map(s=>`<option value="${escapeHTML(s)}">`).join('');
+    const subset=filtered(gifts);
+    $('viewContent').innerHTML=state.view==='admin'?await adminView():state.view==='ideas'?ideaView(subset):groupedView(subset,state.view);
+    document.querySelectorAll('.nav-item').forEach(button=>button.classList.toggle('active',button.dataset.view===state.view));
+  }
+  function openForm(gift) {
+    $('giftForm').reset(); $('giftId').value=gift?.id||''; $('dialogTitle').textContent=gift?'Edit gift idea':'Add a gift idea'; $('saveGift').innerHTML=gift?'Save changes <span>→</span>':'Save gift idea <span>→</span>';
+    if(gift){$('giftName').value=gift.name;$('giftComments').value=gift.comments;$('giftEvent').value=gift.event||'';$('giftRecipients').value=gift.recipients.join(', ');$('giftGivers').value=gift.givers.join(', ');$('giftShop').value=gift.shop;$('giftStatus').value=gift.status;$('giftWrap').value=gift.wrapType;$('giftWrapSize').value=gift.wrapSize;}
+    dialog.showModal(); $('giftName').focus();
+  }
+  document.querySelectorAll('.nav-item').forEach(button=>button.addEventListener('click',()=>{state.view=button.dataset.view;render();}));
+  $('addGiftBtn').addEventListener('click',()=>openForm());
+  $('viewContent').addEventListener('click', async event => {
+    try {
+      const edit=event.target.closest('[data-edit]'), del=event.target.closest('[data-delete]'), markBought=event.target.closest('[data-mark-bought]'), chooseWrap=event.target.closest('[data-wrap-type]'), chooseSize=event.target.closest('[data-wrap-size]');
+      if(event.target.closest('[data-add]')) return openForm();
+      if(chooseSize || chooseWrap || markBought) {
+        const id = (chooseSize || chooseWrap || markBought).dataset.wrapGift || (chooseSize || chooseWrap || markBought).dataset.markBought;
+        const gift=(await store.all()).find(g=>g.id===id);
+        if(gift) {
+          if(chooseSize) gift.wrapSize=chooseSize.dataset.wrapSize;
+          if(chooseWrap) gift.wrapType=chooseWrap.dataset.wrapType;
+          if(markBought) gift.status='Bought';
+          gift.updatedAt=new Date().toISOString();
+          await store.save(gift);
+          await render();
+        }
+        return;
+      }
+      if(edit){const gift=(await store.all()).find(g=>g.id===edit.dataset.edit);if(gift)openForm(gift);}
+      if(del){const gifts=await store.all(),gift=gifts.find(g=>g.id===del.dataset.delete);if(gift&&confirm(`Delete “${gift.name}”?`)){await store.remove(gift.id);await render();}}
+    } catch (error) { alert(error.message); }
+  });
+  $('viewContent').addEventListener('submit', async event => {
+    if (event.target.id !== 'adminCreateForm') return;
+    event.preventDefault();
+    const errorEl = $('adminError');
+    errorEl.hidden = true;
+    try {
+      await api('/api/admin/users', { method: 'POST', body: {
+        username: $('newUsername').value.trim(),
+        temporaryPassword: $('newTemporaryPassword').value
+      }});
+      await render();
+      alert('User added. Share the temporary password with them; they must change it when they sign in.');
+    } catch (error) {
+      errorEl.textContent = error.message;
+      errorEl.hidden = false;
+    }
+  });
+  $('giftForm').addEventListener('submit',async event=>{
+    event.preventDefault();
+    const id=$('giftId').value||crypto.randomUUID();
+    const gift={id,name:$('giftName').value.trim(),comments:$('giftComments').value.trim(),event:$('giftEvent').value.trim(),recipients:splitNames($('giftRecipients').value),givers:splitNames($('giftGivers').value),shop:$('giftShop').value.trim(),status:$('giftStatus').value,wrapType:$('giftWrap').value,wrapSize:$('giftWrapSize').value.trim(),updatedAt:new Date().toISOString()};
+    if(!gift.name)return;
+    try { await store.save(gift); dialog.close(); await render(); }
+    catch (error) { alert(error.message); }
+  });
+  $('closeDialog').addEventListener('click',()=>dialog.close());$('cancelDialog').addEventListener('click',()=>dialog.close());$('searchInput').addEventListener('input',event=>{state.search=event.target.value;render();});$('filterBtn').addEventListener('click',()=>{const row=$('filterRow');row.hidden=!row.hidden;$('filterBtn').setAttribute('aria-expanded',String(!row.hidden));});$('filterRecipient').addEventListener('change',event=>{state.recipient=event.target.value;render();});$('filterStatus').addEventListener('change',event=>{state.status=event.target.value;render();});$('clearFilters').addEventListener('click',()=>{state.recipient='';state.status='';$('filterStatus').value='';render();});
+  $('helpBtn').addEventListener('click',()=>$('aboutDialog').showModal());$('closeAbout').addEventListener('click',()=>$('aboutDialog').close());$('aboutDone').addEventListener('click',()=>$('aboutDialog').close());
+  const today=new Date(); $('today').textContent=new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric'}).format(today).toUpperCase();
+  (async () => {
+    try {
+      await refreshCsrf();
+      const user = await api('/api/me');
+      await refreshCsrf();
+      await openApp(user);
+    } catch (_) { showAuth(); }
+  })();
+})();

@@ -100,6 +100,13 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS gifts_user_updated ON gifts(user_id, updated_at DESC);
+            CREATE TABLE IF NOT EXISTS gift_shares (
+                gift_id TEXT NOT NULL REFERENCES gifts(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (gift_id, user_id)
+            );
+            CREATE INDEX IF NOT EXISTS gift_shares_user ON gift_shares(user_id, gift_id);
             CREATE TABLE IF NOT EXISTS auth_limits (
                 bucket TEXT PRIMARY KEY,
                 window_started REAL NOT NULL,
@@ -260,7 +267,8 @@ def normalize_gift(data: dict) -> dict:
 def gift_json(row: sqlite3.Row) -> dict:
     return {"id": row["id"], "name": row["name"], "comments": row["comments"], "event": row["event"],
             "recipients": json.loads(row["recipients"]), "givers": json.loads(row["givers"]), "shop": row["shop"],
-            "status": row["status"], "wrapType": row["wrap_type"], "wrapSize": row["wrap_size"], "updatedAt": row["updated_at"]}
+            "status": row["status"], "wrapType": row["wrap_type"], "wrapSize": row["wrap_size"], "updatedAt": row["updated_at"],
+            "ownerUsername": row["owner_username"], "isOwner": bool(row["is_owner"])}
 
 
 def save_gift(db: sqlite3.Connection, user_id: int, gift: dict) -> None:
@@ -474,7 +482,14 @@ def admin_create_user():
 @account_ready_required
 def get_gifts():
     with db_session() as db:
-        rows = db.execute("SELECT * FROM gifts WHERE user_id=? ORDER BY updated_at DESC", (current_user.id,)).fetchall()
+        rows = db.execute("""SELECT gifts.*, users.username AS owner_username,
+            (gifts.user_id = ?) AS is_owner
+            FROM gifts JOIN users ON users.id = gifts.user_id
+            WHERE gifts.user_id = ? OR EXISTS (
+                SELECT 1 FROM gift_shares
+                WHERE gift_shares.gift_id = gifts.id AND gift_shares.user_id = ?
+            )
+            ORDER BY gifts.updated_at DESC""", (current_user.id, current_user.id, current_user.id)).fetchall()
     return jsonify([gift_json(row) for row in rows])
 
 
@@ -496,10 +511,17 @@ def update_gift(gift_id: str):
     data["id"] = gift_id
     gift = normalize_gift(data)
     with db_session() as db:
-        exists = db.execute("SELECT 1 FROM gifts WHERE id=? AND user_id=?", (gift_id, current_user.id)).fetchone()
-        if not exists:
+        cursor = db.execute("""UPDATE gifts SET name=?,comments=?,event=?,recipients=?,givers=?,shop=?,status=?,
+            wrap_type=?,wrap_size=?,updated_at=? WHERE id=? AND (
+                user_id=? OR EXISTS (
+                    SELECT 1 FROM gift_shares WHERE gift_shares.gift_id=gifts.id AND gift_shares.user_id=?
+                )
+            )""",
+            (gift["name"], gift["comments"], gift["event"], json.dumps(gift["recipients"]),
+             json.dumps(gift["givers"]), gift["shop"], gift["status"], gift["wrapType"],
+             gift["wrapSize"], gift["updatedAt"], gift_id, current_user.id, current_user.id))
+        if not cursor.rowcount:
             abort(404)
-        save_gift(db, current_user.id, gift)
     return jsonify(gift)
 
 
@@ -509,6 +531,56 @@ def delete_gift(gift_id: str):
     with db_session() as db:
         cursor = db.execute("DELETE FROM gifts WHERE id=? AND user_id=?", (gift_id, current_user.id))
         if cursor.rowcount == 0:
+            abort(404)
+    return jsonify(ok=True)
+
+
+@app.get("/api/gifts/<gift_id>/shares")
+@account_ready_required
+def get_gift_shares(gift_id: str):
+    with db_session() as db:
+        rows = db.execute("""SELECT users.id, users.username FROM gift_shares
+            JOIN users ON users.id = gift_shares.user_id
+            JOIN gifts ON gifts.id = gift_shares.gift_id
+            WHERE gifts.id=? AND gifts.user_id=? ORDER BY users.username COLLATE NOCASE""",
+            (gift_id, current_user.id)).fetchall()
+        owned = db.execute("SELECT 1 FROM gifts WHERE id=? AND user_id=?", (gift_id, current_user.id)).fetchone()
+    if not owned:
+        abort(404)
+    return jsonify([{"id": row["id"], "username": row["username"]} for row in rows])
+
+
+@app.post("/api/gifts/<gift_id>/shares")
+@account_ready_required
+def add_gift_share(gift_id: str):
+    data = json_body()
+    username = data.get("username", "")
+    if not isinstance(username, str) or not USERNAME_RE.fullmatch(username.strip()):
+        return jsonify(error="Enter a valid Giftarino username."), 400
+    username = username.strip()
+    with db_session() as db:
+        gift = db.execute("SELECT 1 FROM gifts WHERE id=? AND user_id=?", (gift_id, current_user.id)).fetchone()
+        if not gift:
+            abort(404)
+        target = db.execute("SELECT id,username FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone()
+        if not target:
+            return jsonify(error="No account has that username."), 404
+        if str(target["id"]) == current_user.id:
+            return jsonify(error="You already have access to your gift."), 400
+        db.execute("INSERT OR IGNORE INTO gift_shares(gift_id,user_id,created_at) VALUES(?,?,?)",
+                   (gift_id, target["id"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+    return jsonify({"id": target["id"], "username": target["username"]}), 201
+
+
+@app.delete("/api/gifts/<gift_id>/shares/<int:shared_user_id>")
+@account_ready_required
+def remove_gift_share(gift_id: str, shared_user_id: int):
+    with db_session() as db:
+        owned = db.execute("SELECT 1 FROM gifts WHERE id=? AND user_id=?", (gift_id, current_user.id)).fetchone()
+        if not owned:
+            abort(404)
+        cursor = db.execute("DELETE FROM gift_shares WHERE gift_id=? AND user_id=?", (gift_id, shared_user_id))
+        if not cursor.rowcount:
             abort(404)
     return jsonify(ok=True)
 

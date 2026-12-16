@@ -164,6 +164,8 @@
   const splitNames = value => value.split(',').map(name => name.trim()).filter(Boolean);
   const state = { view: 'ideas', search: '', recipient: '', status: '' };
   const dialog = $('giftDialog');
+  const shareDialog = $('shareDialog');
+  let shareGiftId = '';
   const views = {
     ideas: { crumb:'GIFT IDEAS', title:'Gift ideas', eyebrow:'YOUR GIFT LIST', subtitle:'Save ideas here as they come to you.', section:'All gift ideas', sectionSub:'Gifts you’re considering for family and friends.' },
     people: { crumb:'BY PEOPLE', title:'Gifts by people', eyebrow:'WHO’S GIVING WHAT TO WHOM', subtitle:'See how gifts are shared between recipients and the people giving them.', section:'The people in your plans', sectionSub:'Each gift, gathered by recipient and giver.' },
@@ -186,7 +188,7 @@
     return wrapIcons[type] || wrapIcons['Wrapping to decide'];
   };
   function statusPill(status) { return `<span class="status ${status.toLowerCase()}">${escapeHTML(status)}</span>`; }
-  function actions(g) { return `<div class="row-actions"><button data-edit="${escapeHTML(g.id)}" aria-label="Edit ${escapeHTML(g.name)}" title="Edit">✎</button><button data-delete="${escapeHTML(g.id)}" aria-label="Delete ${escapeHTML(g.name)}" title="Delete">×</button></div>`; }
+  function actions(g) { return `<div class="row-actions">${g.isOwner?`<button data-share="${escapeHTML(g.id)}" aria-label="Share ${escapeHTML(g.name)}" title="Share">♧</button>`:''}<button data-edit="${escapeHTML(g.id)}" aria-label="Edit ${escapeHTML(g.name)}" title="Edit">✎</button>${g.isOwner?`<button data-delete="${escapeHTML(g.id)}" aria-label="Delete ${escapeHTML(g.name)}" title="Delete">×</button>`:''}</div>`; }
   function empty(title, message) { return `<div class="empty-state"><div class="empty-icon">✳</div><h3>${title}</h3><p>${message}</p><button class="primary-btn" data-add><span>＋</span> Add a gift idea</button></div>`; }
   function ideaView(gifts) {
     if (!gifts.length) return empty(state.search || state.recipient || state.status ? 'No matching gifts' : 'No gift ideas yet', state.search || state.recipient || state.status ? 'Try changing your search or filters.' : 'Add a gift idea to get started.');
@@ -227,6 +229,13 @@
     $('shopOptions').innerHTML=[...new Set(gifts.map(g=>g.shop).filter(Boolean))].sort().map(s=>`<option value="${escapeHTML(s)}">`).join('');
     const subset=filtered(gifts);
     $('viewContent').innerHTML=state.view==='admin'?await adminView():state.view==='ideas'?ideaView(subset):groupedView(subset,state.view);
+    const sharedGifts = new Map(subset.filter(g=>!g.isOwner).map(g=>[g.id,g]));
+    $('viewContent').querySelectorAll('[data-edit]').forEach(button=>{
+      const gift=sharedGifts.get(button.dataset.edit);
+      const card=button.closest('tr')||button.closest('.mini-card');
+      const title=card?.querySelector('.gift-name');
+      if(gift&&title){const label=document.createElement('div');label.className='gift-detail shared-label';label.textContent=`Shared by ${gift.ownerUsername}`;title.after(label);}
+    });
     document.querySelectorAll('.nav-item').forEach(button=>button.classList.toggle('active',button.dataset.view===state.view));
   }
   function openForm(gift) {
@@ -238,8 +247,9 @@
   $('addGiftBtn').addEventListener('click',()=>openForm());
   $('viewContent').addEventListener('click', async event => {
     try {
-      const edit=event.target.closest('[data-edit]'), del=event.target.closest('[data-delete]'), markBought=event.target.closest('[data-mark-bought]'), chooseWrap=event.target.closest('[data-wrap-type]'), chooseSize=event.target.closest('[data-wrap-size]');
+      const edit=event.target.closest('[data-edit]'), del=event.target.closest('[data-delete]'), share=event.target.closest('[data-share]'), markBought=event.target.closest('[data-mark-bought]'), chooseWrap=event.target.closest('[data-wrap-type]'), chooseSize=event.target.closest('[data-wrap-size]');
       if(event.target.closest('[data-add]')) return openForm();
+      if(share){const gift=(await store.all()).find(g=>g.id===share.dataset.share);if(gift)await openShareDialog(gift);return;}
       if(chooseSize || chooseWrap || markBought) {
         const id = (chooseSize || chooseWrap || markBought).dataset.wrapGift || (chooseSize || chooseWrap || markBought).dataset.markBought;
         const gift=(await store.all()).find(g=>g.id===id);
@@ -256,6 +266,36 @@
       if(edit){const gift=(await store.all()).find(g=>g.id===edit.dataset.edit);if(gift)openForm(gift);}
       if(del){const gifts=await store.all(),gift=gifts.find(g=>g.id===del.dataset.delete);if(gift&&confirm(`Delete “${gift.name}”?`)){await store.remove(gift.id);await render();}}
     } catch (error) { alert(error.message); }
+  });
+  async function refreshShareList() {
+    const users = await api(`/api/gifts/${encodeURIComponent(shareGiftId)}/shares`);
+    $('shareList').innerHTML = users.length ? users.map(user=>`<div class="share-user"><span class="avatar">${escapeHTML(user.username.slice(0,1).toUpperCase())}</span><strong>${escapeHTML(user.username)}</strong><button type="button" data-remove-share="${user.id}" aria-label="Remove ${escapeHTML(user.username)}'s access" title="Remove access">×</button></div>`).join('') : '<p class="share-empty">No one else has access yet.</p>';
+  }
+  async function openShareDialog(gift) {
+    shareGiftId = gift.id;
+    $('shareTitle').textContent = `Share “${gift.name}”`;
+    $('shareUsername').value = '';
+    $('shareError').hidden = true;
+    shareDialog.showModal();
+    try { await refreshShareList(); }
+    catch (error) { $('shareError').textContent = error.message; $('shareError').hidden = false; }
+  }
+  $('shareForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    $('shareError').hidden = true;
+    try {
+      await api(`/api/gifts/${encodeURIComponent(shareGiftId)}/shares`, { method: 'POST', body: { username: $('shareUsername').value.trim() } });
+      $('shareUsername').value = '';
+      await refreshShareList();
+    } catch (error) { $('shareError').textContent = error.message; $('shareError').hidden = false; }
+  });
+  $('shareList').addEventListener('click', async event => {
+    const button = event.target.closest('[data-remove-share]');
+    if (!button) return;
+    try {
+      await api(`/api/gifts/${encodeURIComponent(shareGiftId)}/shares/${encodeURIComponent(button.dataset.removeShare)}`, { method: 'DELETE', body: {} });
+      await refreshShareList();
+    } catch (error) { $('shareError').textContent = error.message; $('shareError').hidden = false; }
   });
   $('viewContent').addEventListener('submit', async event => {
     if (event.target.id !== 'adminCreateForm') return;
@@ -282,7 +322,7 @@
     try { await store.save(gift); dialog.close(); await render(); }
     catch (error) { alert(error.message); }
   });
-  $('closeDialog').addEventListener('click',()=>dialog.close());$('cancelDialog').addEventListener('click',()=>dialog.close());$('searchInput').addEventListener('input',event=>{state.search=event.target.value;render();});$('filterBtn').addEventListener('click',()=>{const row=$('filterRow');row.hidden=!row.hidden;$('filterBtn').setAttribute('aria-expanded',String(!row.hidden));});$('filterRecipient').addEventListener('change',event=>{state.recipient=event.target.value;render();});$('filterStatus').addEventListener('change',event=>{state.status=event.target.value;render();});$('clearFilters').addEventListener('click',()=>{state.recipient='';state.status='';$('filterStatus').value='';render();});
+  $('closeDialog').addEventListener('click',()=>dialog.close());$('cancelDialog').addEventListener('click',()=>dialog.close());$('closeShare').addEventListener('click',()=>shareDialog.close());$('searchInput').addEventListener('input',event=>{state.search=event.target.value;render();});$('filterBtn').addEventListener('click',()=>{const row=$('filterRow');row.hidden=!row.hidden;$('filterBtn').setAttribute('aria-expanded',String(!row.hidden));});$('filterRecipient').addEventListener('change',event=>{state.recipient=event.target.value;render();});$('filterStatus').addEventListener('change',event=>{state.status=event.target.value;render();});$('clearFilters').addEventListener('click',()=>{state.recipient='';state.status='';$('filterStatus').value='';render();});
   $('helpBtn').addEventListener('click',()=>$('aboutDialog').showModal());$('closeAbout').addEventListener('click',()=>$('aboutDialog').close());$('aboutDone').addEventListener('click',()=>$('aboutDialog').close());
   const today=new Date(); $('today').textContent=new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric'}).format(today).toUpperCase();
   (async () => {

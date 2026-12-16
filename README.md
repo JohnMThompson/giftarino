@@ -84,7 +84,7 @@ The container does not publish a host port. It expects Caddy to be the trusted r
 - Password recovery is an operator action: run `docker compose -f compose.yaml -f compose.pileated.yaml exec giftarino flask --app server reset-password USERNAME` on the host and follow the hidden password prompts.
 - Use **Export** and **Import** in the app to move or back up gift lists. To export ideas from the earlier local-only version, open `http://localhost:8000/export-local.html` in the browser that holds the old list, download the JSON, then use **Import** in the hosted app. Import adds records and leaves existing gifts alone.
 - The first visit after sign-in may also offer to import gifts from the same browser's old `localStorage`.
-- Accounts currently have separate private lists; cross-account sharing and email-based password recovery are not implemented.
+- Gift owners can share individual gifts with another account by username. Shared users can view and edit the gift; only the owner can remove access or delete it. Email-based password recovery is not implemented.
 
 ## Features
 

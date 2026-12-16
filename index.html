@@ -88,7 +88,17 @@
       <div class="modal-actions"><button type="button" class="cancel-btn" id="cancelDialog">Cancel</button><button class="primary-btn" type="submit" id="saveGift">Save gift idea <span>→</span></button></div>
     </form>
   </dialog>
-  <dialog id="aboutDialog" class="about-dialog"><button type="button" class="close-btn about-close" id="closeAbout" aria-label="Close">×</button><div class="brand-icon">g</div><h2>About Giftarino</h2><p>Your gifts are saved to your account on this server. Each account has its own private gift list.</p><button class="primary-btn" id="aboutDone">Got it</button></dialog>
+  <dialog id="shareDialog" class="share-dialog">
+    <form id="shareForm">
+      <div class="modal-head"><div><div class="eyebrow">PLAN TOGETHER</div><h2 id="shareTitle">Share a gift</h2></div><button type="button" class="close-btn" id="closeShare" aria-label="Close">×</button></div>
+      <p class="share-explainer">People you share with can view and edit this gift. Only you can remove access or delete it.</p>
+      <label class="share-input-label">Giftarino username<input id="shareUsername" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.-]{3,32}" placeholder="e.g. Jen"></label>
+      <p id="shareError" class="auth-error" role="alert" hidden></p>
+      <div class="share-add-actions"><button class="primary-btn" type="submit">Share gift</button></div>
+      <div class="share-users"><h3>People with access</h3><div id="shareList" class="share-user-list"></div></div>
+    </form>
+  </dialog>
+  <dialog id="aboutDialog" class="about-dialog"><button type="button" class="close-btn about-close" id="closeAbout" aria-label="Close">×</button><div class="brand-icon">g</div><h2>About Giftarino</h2><p>Your gifts are saved to your account. Share a gift with another user to plan and edit it together.</p><button class="primary-btn" id="aboutDone">Got it</button></dialog>
   <script src="app.js"></script>
 </body>
 </html>

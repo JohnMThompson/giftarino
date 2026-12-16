@@ -178,24 +178,50 @@
   });
   const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const splitNames = value => value.split(',').map(name => name.trim()).filter(Boolean);
-  const state = { view: 'ideas', search: '', recipient: '', status: '', selectingGifts: false, selectedGiftIds: new Set() };
+  const state = { view: 'ideas', search: '', recipient: '', status: '', selectingGifts: false, selectedGiftIds: new Set(), ideaSort: 'recipients', ideaSortDirection: 'asc' };
   const dialog = $('giftDialog');
   const shareDialog = $('shareDialog');
   let shareGiftIds = [];
   let shareMode = 'single';
   const views = {
-    ideas: { crumb:'GIFT IDEAS', title:'Gift ideas', eyebrow:'YOUR GIFT LIST', subtitle:'Save ideas here as they come to you.', section:'All gift ideas', sectionSub:'Gifts you’re considering for family and friends.' },
-    people: { crumb:'BY PEOPLE', title:'Gifts by people', eyebrow:'WHO’S GIVING WHAT TO WHOM', subtitle:'See how gifts are shared between recipients and the people giving them.', section:'The people in your plans', sectionSub:'Each gift, gathered by recipient and giver.' },
-    shops: { crumb:'SHOPPING LIST', title:'Shopping list', eyebrow:'WHERE TO SHOP', subtitle:'See which gifts you can pick up at each shop.', section:'Shops', sectionSub:'Gift ideas grouped by store or online shop.' },
-    wrapping: { crumb:'WRAPPING PLANNER', title:'Wrapping planner', eyebrow:'WRAPPING SUPPLIES', subtitle:'See what kind of wrapping each gift needs.', section:'Wrapping plans', sectionSub:'Gifts grouped by wrapping type and size.' },
-    admin: { crumb:'USERS', title:'User accounts', eyebrow:'ACCOUNT ADMIN', subtitle:'Add accounts for people who need a Giftarino list.', section:'Users', sectionSub:'Accounts on this Giftarino server.' }
+    ideas: { title:'Gift ideas', eyebrow:'YOUR GIFT LIST', subtitle:'Save ideas here as they come to you.' },
+    people: { title:'Gifts by people', eyebrow:'WHO’S GIVING WHAT TO WHOM', subtitle:'See how gifts are shared between recipients and the people giving them.' },
+    shops: { title:'Shopping list', eyebrow:'WHERE TO SHOP', subtitle:'See planned gifts to pick up at each shop.' },
+    wrapping: { title:'Wrapping planner', eyebrow:'WRAPPING SUPPLIES', subtitle:'See what kind of wrapping each gift needs.' },
+    admin: { title:'User accounts', eyebrow:'ACCOUNT ADMIN', subtitle:'Add accounts for people who need a Giftarino list.' }
   };
   const allPeople = gifts => [...new Set(gifts.flatMap(g => g.recipients))].sort((a,b) => a.localeCompare(b));
+  function ideaSortValue(gift, key) {
+    if (key === 'recipients') return [...gift.recipients].sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:'base'})).join(', ');
+    if (key === 'givers') return [...gift.givers].sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:'base'})).join(', ');
+    if (key === 'wrapping') return [gift.wrapType, gift.wrapSize].filter(Boolean).join(' ');
+    if (key === 'event') return gift.event || '';
+    if (key === 'shop') return gift.shop || '';
+    if (key === 'status') return gift.status || '';
+    return gift.name || '';
+  }
+  function sortedIdeas(gifts) {
+    const direction = state.ideaSortDirection === 'asc' ? 1 : -1;
+    return [...gifts].sort((a,b)=>{
+      const left=ideaSortValue(a,state.ideaSort), right=ideaSortValue(b,state.ideaSort);
+      if(!left && right)return 1;
+      if(left && !right)return -1;
+      const comparison=left.localeCompare(right,undefined,{sensitivity:'base',numeric:true});
+      return (comparison || a.name.localeCompare(b.name,undefined,{sensitivity:'base'}))*direction;
+    });
+  }
+  function sortHeading(key, label) {
+    const active=state.ideaSort===key;
+    const arrow=active?(state.ideaSortDirection==='asc'?'↑':'↓'):'↕';
+    const aria=active?(state.ideaSortDirection==='asc'?'ascending':'descending'):'none';
+    return `<th aria-sort="${aria}"><button class="sort-heading${active?' active':''}" type="button" data-sort-ideas="${key}">${label}<span aria-hidden="true">${arrow}</span></button></th>`;
+  }
   function filtered(gifts) {
     return gifts.filter(g => {
       const haystack = [g.name, g.comments, g.shop, g.event, g.wrapType, ...g.recipients, ...g.givers].join(' ').toLowerCase();
-      const inView = state.view !== 'shops' || ['Plan','Bought'].includes(g.status);
-      return inView && (!state.search || haystack.includes(state.search.toLowerCase())) && (!state.recipient || g.recipients.includes(state.recipient)) && (!state.status || g.status === state.status);
+      const inView = state.view !== 'shops' || g.status === 'Plan';
+      const statusMatch = state.view === 'shops' || !state.status || g.status === state.status;
+      return inView && statusMatch && (!state.search || haystack.includes(state.search.toLowerCase())) && (!state.recipient || g.recipients.includes(state.recipient));
     });
   }
   const nameCell = arr => arr.length ? `<div class="person-pills">${arr.map(n=>`<span class="pill">${escapeHTML(n)}</span>`).join('')}</div>` : '<span class="muted">—</span>';
@@ -207,13 +233,25 @@
   function statusPill(status) { return `<span class="status ${status.toLowerCase()}">${escapeHTML(status)}</span>`; }
   function actions(g) { return `<div class="row-actions">${g.isOwner?`<button data-share="${escapeHTML(g.id)}" aria-label="Share ${escapeHTML(g.name)}" title="Share">♧</button>`:''}<button data-edit="${escapeHTML(g.id)}" aria-label="Edit ${escapeHTML(g.name)}" title="Edit">✎</button>${g.isOwner?`<button data-delete="${escapeHTML(g.id)}" aria-label="Delete ${escapeHTML(g.name)}" title="Delete">×</button>`:''}</div>`; }
   function empty(title, message) { return `<div class="empty-state"><div class="empty-icon">✳</div><h3>${title}</h3><p>${message}</p><button class="primary-btn" data-add><span>＋</span> Add a gift idea</button></div>`; }
+  function shoppingView(gifts) {
+    if (!gifts.length) return empty('Nothing planned for shopping yet', 'Set a gift to Plan and add a shop to see it here.');
+    const shops = new Map();
+    gifts.forEach(gift => {
+      const shop = gift.shop || 'Shop to decide';
+      if (!shops.has(shop)) shops.set(shop, []);
+      shops.get(shop).push(gift);
+    });
+    return `<div class="group-list">${[...shops].sort((a,b)=>a[0].localeCompare(b[0])).map(([shop,items])=>`<section class="group-block"><div class="group-title">☷ ${escapeHTML(shop)} <span class="pill">${items.length} ${items.length===1?'gift':'gifts'}</span></div><ul class="shop-gift-list">${items.map(gift=>`<li class="shop-gift-row"><div class="shop-gift-info"><div class="gift-name">${escapeHTML(gift.name)}</div>${gift.comments?`<div class="shop-gift-description">${escapeHTML(gift.comments)}</div>`:''}<div class="shop-gift-people"><span><strong>For</strong> ${escapeHTML(gift.recipients.join(', ')||'—')}</span><span><strong>From</strong> ${escapeHTML(gift.givers.join(', ')||'—')}</span></div></div><button class="bought-btn" data-mark-bought="${escapeHTML(gift.id)}">✓ Mark bought</button></li>`).join('')}</ul></section>`).join('')}</div>`;
+  }
   function ideaView(gifts) {
     if (!gifts.length) return empty(state.search || state.recipient || state.status ? 'No matching gifts' : 'No gift ideas yet', state.search || state.recipient || state.status ? 'Try changing your search or filters.' : 'Add a gift idea to get started.');
     const selectHeading = state.selectingGifts ? '<th class="select-cell">Select</th>' : '';
-    return `<div class="table-scroll"><table class="gift-table"><thead><tr>${selectHeading}<th>Gift idea</th><th>Event</th><th>Recipient(s)</th><th>From</th><th>Shop</th><th>Wrapping</th><th>Status</th><th></th></tr></thead><tbody>${gifts.map(g=>`<tr>${state.selectingGifts?`<td class="select-cell"><input type="checkbox" data-select-gift="${escapeHTML(g.id)}" aria-label="Select ${escapeHTML(g.name)}" ${g.isOwner?'':'disabled title="Only the owner can share this gift"'} ${state.selectedGiftIds.has(g.id)?'checked':''}></td>`:''}<td><div class="gift-name">${escapeHTML(g.name)}</div>${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}</td><td>${escapeHTML(g.event||'—')}</td><td>${nameCell(g.recipients)}</td><td>${nameCell(g.givers)}</td><td>${escapeHTML(g.shop||'—')}</td><td>${g.wrapType?`${escapeHTML(g.wrapType)}${g.wrapSize?`<div class="gift-detail">${escapeHTML(g.wrapSize)}</div>`:''}`:'<span class="muted">—</span>'}</td><td>${statusPill(g.status)}</td><td>${actions(g)}</td></tr>`).join('')}</tbody></table></div>`;
+    return `<div class="table-scroll"><table class="gift-table"><thead><tr>${selectHeading}${sortHeading('name','Gift idea')}${sortHeading('event','Event')}${sortHeading('recipients','Recipient(s)')}${sortHeading('givers','From')}${sortHeading('shop','Shop')}${sortHeading('wrapping','Wrapping')}${sortHeading('status','Status')}<th></th></tr></thead><tbody>${sortedIdeas(gifts).map(g=>`<tr>${state.selectingGifts?`<td class="select-cell"><input type="checkbox" data-select-gift="${escapeHTML(g.id)}" aria-label="Select ${escapeHTML(g.name)}" ${g.isOwner?'':'disabled title="Only the owner can share this gift"'} ${state.selectedGiftIds.has(g.id)?'checked':''}></td>`:''}<td><div class="gift-name">${escapeHTML(g.name)}</div>${!g.isOwner?`<div class="gift-detail shared-label">Shared by ${escapeHTML(g.ownerUsername)}</div>`:''}${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}</td><td>${escapeHTML(g.event||'—')}</td><td>${nameCell(g.recipients)}</td><td>${nameCell(g.givers)}</td><td>${escapeHTML(g.shop||'—')}</td><td>${g.wrapType?`${escapeHTML(g.wrapType)}${g.wrapSize?`<div class="gift-detail">${escapeHTML(g.wrapSize)}</div>`:''}`:'<span class="muted">—</span>'}</td><td>${statusPill(g.status)}</td><td>${actions(g)}</td></tr>`).join('')}</tbody></table></div>`;
   }
   function groupedView(gifts, type) {
     if (type === 'people') return peopleView(gifts);
+    if (type === 'shops') return shoppingView(gifts);
+    if (type === 'wrapping') return wrappingView(gifts);
     const groups = new Map();
     gifts.forEach(g => {
       const labels = type === 'shops' ? [g.shop || 'Shop to decide'] : [g.wrapType ? `${g.wrapType}${g.wrapSize ? ` · ${g.wrapSize}` : ''}` : 'Wrapping to decide'];
@@ -233,7 +271,17 @@
       if (!groups.get(recipients).has(giver)) groups.get(recipients).set(giver, []);
       groups.get(recipients).get(giver).push(g);
     });
-    return `<div class="group-list">${[...groups].sort((a,b)=>a[0].localeCompare(b[0])).map(([recipients,byGiver])=>`<div class="group-block"><div class="group-title">♧ ${escapeHTML(recipients)} <span class="pill">${[...byGiver.values()].reduce((n,items)=>n+items.length,0)} gifts</span></div>${[...byGiver].sort((a,b)=>a[0].localeCompare(b[0])).map(([giver,items])=>`<section class="giver-subsection"><h3 class="giver-title">From ${escapeHTML(giver)}</h3><div class="group-gifts">${items.map(g=>`<article class="mini-card"><div><div class="gift-name">${escapeHTML(g.name)}</div>${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}<div class="mini-meta">${g.event?`<span class="pill">${escapeHTML(g.event)}</span>`:''}${statusPill(g.status)}</div></div>${actions(g)}</article>`).join('')}</div></section>`).join('')}</div>`).join('')}</div>`;
+    return `<div class="group-list">${[...groups].sort((a,b)=>a[0].localeCompare(b[0])).map(([recipients,byGiver])=>`<div class="group-block"><div class="group-title">♧ ${escapeHTML(recipients)} <span class="pill">${[...byGiver.values()].reduce((n,items)=>n+items.length,0)} gifts</span></div>${[...byGiver].sort((a,b)=>a[0].localeCompare(b[0])).map(([giver,items])=>`<section class="giver-subsection"><h3 class="giver-title">From ${escapeHTML(giver)}</h3><div class="group-gifts">${items.map(g=>`<article class="mini-card"><div><div class="gift-name">${escapeHTML(g.name)}</div>${!g.isOwner?`<div class="gift-detail shared-label">Shared by ${escapeHTML(g.ownerUsername)}</div>`:''}${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}${g.event?`<div class="mini-meta"><span class="pill">${escapeHTML(g.event)}</span></div>`:''}</div></article>`).join('')}</div></section>`).join('')}</div>`).join('')}</div>`;
+  }
+  function wrappingView(gifts) {
+    if (!gifts.length) return empty('No wrapping plans yet', 'Add a gift idea and it’ll show up here.');
+    const groups = new Map();
+    gifts.forEach(g => {
+      const label = g.wrapType ? `${g.wrapType}${g.wrapSize ? ` · ${g.wrapSize}` : ''}` : 'Wrapping to decide';
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label).push(g);
+    });
+    return `<div class="group-list">${[...groups].sort((a,b)=>a[0].localeCompare(b[0])).map(([label,items])=>`<section class="group-block"><div class="group-title">${wrapIcon(label)} ${escapeHTML(label)} <span class="pill">${items.length} ${items.length===1?'gift':'gifts'}</span></div><div class="group-gifts">${items.map(g=>`<article class="mini-card"><div><div class="gift-name">${escapeHTML(g.name)}</div>${!g.isOwner?`<div class="gift-detail shared-label">Shared by ${escapeHTML(g.ownerUsername)}</div>`:''}${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}${g.recipients.length?`<div class="mini-meta">${g.recipients.map(n=>`<span class="pill">For ${escapeHTML(n)}</span>`).join('')}</div>`:''}${label==='Wrapping to decide'?`<div class="quick-wrap"><span>Choose wrapping:</span>${['Gift bag','Wrapped Gift','Envelope','Other'].map(w=>`<button data-wrap-type="${escapeHTML(w)}" data-wrap-gift="${escapeHTML(g.id)}" title="${escapeHTML(wrapIcon(w))} ${escapeHTML(w)}">${wrapIcon(w)} <span>${escapeHTML(w)}</span></button>`).join('')}</div>`:''}${label==='Gift bag'&&!g.wrapSize?`<div class="quick-wrap quick-size"><span>Choose bag size:</span>${['Small','Medium','Large'].map(size=>`<button data-wrap-size="${size}" data-wrap-gift="${escapeHTML(g.id)}">${size}</button>`).join('')}</div>`:''}</div></article>`).join('')}</div></section>`).join('')}</div>`;
   }
   async function adminView() {
     const users = await api('/api/admin/users');
@@ -241,13 +289,17 @@
   }
   async function render() {
     const gifts = await store.all(), current = views[state.view];
-    $('crumb').textContent=current.crumb; $('pageTitle').textContent=current.title; $('eyebrow').textContent=current.eyebrow; $('pageSubtitle').textContent=current.subtitle; $('sectionTitle').textContent=current.section; $('sectionSubtitle').textContent=current.sectionSub;
+    $('pageTitle').textContent=current.title; $('eyebrow').textContent=current.eyebrow; $('pageSubtitle').textContent=current.subtitle;
     const people=allPeople(gifts); $('ideaNavCount').textContent=gifts.length;
     $('filterRecipient').innerHTML='<option value="">Everyone</option>'+people.map(n=>`<option ${n===state.recipient?'selected':''}>${escapeHTML(n)}</option>`).join('');
     $('shopOptions').innerHTML=[...new Set(gifts.map(g=>g.shop).filter(Boolean))].sort().map(s=>`<option value="${escapeHTML(s)}">`).join('');
     const subset=filtered(gifts);
     const visibleIds = new Set(subset.map(g=>g.id));
     state.selectedGiftIds = new Set([...state.selectedGiftIds].filter(id=>visibleIds.has(id)));
+    $('filterStatus').closest('label').hidden = ['shops','people','wrapping'].includes(state.view);
+    $('filterRecipient').closest('label').hidden = state.view === 'people';
+    $('filterBtn').hidden = state.view === 'people';
+    if(state.view==='people')$('filterRow').hidden=true;
     $('selectionActions').hidden = state.view !== 'ideas';
     $('selectGiftsBtn').textContent = state.selectingGifts ? 'Done selecting' : 'Select gifts';
     $('shareSelectedBtn').hidden = !state.selectingGifts;
@@ -259,7 +311,7 @@
       const gift=sharedGifts.get(button.dataset.edit);
       const card=button.closest('tr')||button.closest('.mini-card');
       const title=card?.querySelector('.gift-name');
-      if(gift&&title){const label=document.createElement('div');label.className='gift-detail shared-label';label.textContent=`Shared by ${gift.ownerUsername}`;title.after(label);}
+      if(gift&&title&&!card.querySelector('.shared-label')){const label=document.createElement('div');label.className='gift-detail shared-label';label.textContent=`Shared by ${gift.ownerUsername}`;title.after(label);}
     });
     document.querySelectorAll('.nav-item').forEach(button=>button.classList.toggle('active',button.dataset.view===state.view));
   }
@@ -268,7 +320,7 @@
     if(gift){$('giftName').value=gift.name;$('giftComments').value=gift.comments;$('giftEvent').value=gift.event||'';$('giftRecipients').value=gift.recipients.join(', ');$('giftGivers').value=gift.givers.join(', ');$('giftShop').value=gift.shop;$('giftStatus').value=gift.status;$('giftWrap').value=gift.wrapType;$('giftWrapSize').value=gift.wrapSize;}
     dialog.showModal(); $('giftName').focus();
   }
-  document.querySelectorAll('.nav-item').forEach(button=>button.addEventListener('click',()=>{state.view=button.dataset.view;state.selectingGifts=false;state.selectedGiftIds.clear();render();}));
+  document.querySelectorAll('.nav-item').forEach(button=>button.addEventListener('click',()=>{state.view=button.dataset.view;if(['shops','people','wrapping'].includes(state.view)){state.status='';$('filterStatus').value='';}if(state.view==='people'){state.recipient='';$('filterRecipient').value='';}state.selectingGifts=false;state.selectedGiftIds.clear();render();}));
   $('addGiftBtn').addEventListener('click',()=>openForm());
   $('selectGiftsBtn').addEventListener('click',()=>{state.selectingGifts=!state.selectingGifts;if(!state.selectingGifts)state.selectedGiftIds.clear();render();});
   $('shareSelectedBtn').addEventListener('click',async()=>{
@@ -285,6 +337,8 @@
   });
   $('viewContent').addEventListener('click', async event => {
     try {
+      const sort=event.target.closest('[data-sort-ideas]');
+      if(sort){const key=sort.dataset.sortIdeas;if(state.ideaSort===key)state.ideaSortDirection=state.ideaSortDirection==='asc'?'desc':'asc';else{state.ideaSort=key;state.ideaSortDirection='asc';}await render();return;}
       const edit=event.target.closest('[data-edit]'), del=event.target.closest('[data-delete]'), share=event.target.closest('[data-share]'), markBought=event.target.closest('[data-mark-bought]'), chooseWrap=event.target.closest('[data-wrap-type]'), chooseSize=event.target.closest('[data-wrap-size]');
       if(event.target.closest('[data-add]')) return openForm();
       if(share){const gift=(await store.all()).find(g=>g.id===share.dataset.share);if(gift)await openShareDialog(gift);return;}
@@ -385,8 +439,6 @@
     catch (error) { alert(error.message); }
   });
   $('closeDialog').addEventListener('click',()=>dialog.close());$('cancelDialog').addEventListener('click',()=>dialog.close());$('closeShare').addEventListener('click',()=>shareDialog.close());$('searchInput').addEventListener('input',event=>{state.search=event.target.value;render();});$('filterBtn').addEventListener('click',()=>{const row=$('filterRow');row.hidden=!row.hidden;$('filterBtn').setAttribute('aria-expanded',String(!row.hidden));});$('filterRecipient').addEventListener('change',event=>{state.recipient=event.target.value;render();});$('filterStatus').addEventListener('change',event=>{state.status=event.target.value;render();});$('clearFilters').addEventListener('click',()=>{state.recipient='';state.status='';$('filterStatus').value='';render();});
-  $('helpBtn').addEventListener('click',()=>$('aboutDialog').showModal());$('closeAbout').addEventListener('click',()=>$('aboutDialog').close());$('aboutDone').addEventListener('click',()=>$('aboutDialog').close());
-  const today=new Date(); $('today').textContent=new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric'}).format(today).toUpperCase();
   (async () => {
     try {
       await refreshCsrf();

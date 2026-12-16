@@ -66,11 +66,10 @@
     </aside>
 
     <main class="main">
-      <header class="topbar"><div class="breadcrumb">YOUR GIFTS <span>/</span> <strong id="crumb">GIFT IDEAS</strong></div><div class="top-actions"><span class="today" id="today"></span><button class="icon-btn" id="helpBtn" aria-label="About this app">?</button></div></header>
       <section class="page-heading"><div><div class="eyebrow" id="eyebrow">YOUR GIFT LIST</div><h1 id="pageTitle">Gift ideas</h1><p id="pageSubtitle">Save ideas here as they come to you.</p></div><div class="heading-actions" id="selectionActions"><button class="cancel-btn" id="selectGiftsBtn" type="button">Select gifts</button><button class="primary-btn" id="shareSelectedBtn" type="button" hidden disabled>Share selected (0)</button><button class="primary-btn" id="addGiftBtn"><span>＋</span> Add a gift idea</button></div></section>
 
       <section class="content-panel">
-        <div class="panel-head"><div><h2 id="sectionTitle">All gift ideas</h2><p id="sectionSubtitle">Gifts you’re considering for family and friends.</p></div><div class="panel-tools"><label class="search"><span>⌕</span><input type="search" id="searchInput" placeholder="Search gifts..."></label><button class="filter-btn" id="filterBtn">☷ <span>Filter</span><span class="chevron">⌄</span></button></div></div>
+        <div class="panel-head"><div class="panel-tools"><label class="search"><span>⌕</span><input type="search" id="searchInput" placeholder="Search gifts..."></label><button class="filter-btn" id="filterBtn">☷ <span>Filter</span><span class="chevron">⌄</span></button></div></div>
         <div class="filter-row" id="filterRow" hidden><label>Recipient <select id="filterRecipient"><option value="">Everyone</option></select></label><label>Status <select id="filterStatus"><option value="">All statuses</option><option>Idea</option><option>Plan</option><option>Bought</option><option>Wrapped</option></select></label><button class="text-btn" id="clearFilters">Clear filters</button></div>
         <div id="viewContent"></div>
       </section>
@@ -107,7 +106,6 @@
       <div class="share-users bulk-share-summary" id="bulkGiftSummary" hidden><h3>Selected gifts</h3><ul id="bulkGiftList"></ul></div>
     </form>
   </dialog>
-  <dialog id="aboutDialog" class="about-dialog"><button type="button" class="close-btn about-close" id="closeAbout" aria-label="Close">×</button><div class="brand-icon">g</div><h2>About Giftarino</h2><p>Your gifts are saved to your account. Share a gift with another user to plan and edit it together.</p><button class="primary-btn" id="aboutDone">Got it</button></dialog>
   <script src="app.js"></script>
 </body>
 </html>

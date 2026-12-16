@@ -162,10 +162,11 @@
   });
   const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const splitNames = value => value.split(',').map(name => name.trim()).filter(Boolean);
-  const state = { view: 'ideas', search: '', recipient: '', status: '' };
+  const state = { view: 'ideas', search: '', recipient: '', status: '', selectingGifts: false, selectedGiftIds: new Set() };
   const dialog = $('giftDialog');
   const shareDialog = $('shareDialog');
-  let shareGiftId = '';
+  let shareGiftIds = [];
+  let shareMode = 'single';
   const views = {
     ideas: { crumb:'GIFT IDEAS', title:'Gift ideas', eyebrow:'YOUR GIFT LIST', subtitle:'Save ideas here as they come to you.', section:'All gift ideas', sectionSub:'Gifts you’re considering for family and friends.' },
     people: { crumb:'BY PEOPLE', title:'Gifts by people', eyebrow:'WHO’S GIVING WHAT TO WHOM', subtitle:'See how gifts are shared between recipients and the people giving them.', section:'The people in your plans', sectionSub:'Each gift, gathered by recipient and giver.' },
@@ -192,7 +193,8 @@
   function empty(title, message) { return `<div class="empty-state"><div class="empty-icon">✳</div><h3>${title}</h3><p>${message}</p><button class="primary-btn" data-add><span>＋</span> Add a gift idea</button></div>`; }
   function ideaView(gifts) {
     if (!gifts.length) return empty(state.search || state.recipient || state.status ? 'No matching gifts' : 'No gift ideas yet', state.search || state.recipient || state.status ? 'Try changing your search or filters.' : 'Add a gift idea to get started.');
-    return `<div class="table-scroll"><table class="gift-table"><thead><tr><th>Gift idea</th><th>Event</th><th>Recipient(s)</th><th>From</th><th>Shop</th><th>Wrapping</th><th>Status</th><th></th></tr></thead><tbody>${gifts.map(g=>`<tr><td><div class="gift-name">${escapeHTML(g.name)}</div>${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}</td><td>${escapeHTML(g.event||'—')}</td><td>${nameCell(g.recipients)}</td><td>${nameCell(g.givers)}</td><td>${escapeHTML(g.shop||'—')}</td><td>${g.wrapType?`${escapeHTML(g.wrapType)}${g.wrapSize?`<div class="gift-detail">${escapeHTML(g.wrapSize)}</div>`:''}`:'<span class="muted">—</span>'}</td><td>${statusPill(g.status)}</td><td>${actions(g)}</td></tr>`).join('')}</tbody></table></div>`;
+    const selectHeading = state.selectingGifts ? '<th class="select-cell">Select</th>' : '';
+    return `<div class="table-scroll"><table class="gift-table"><thead><tr>${selectHeading}<th>Gift idea</th><th>Event</th><th>Recipient(s)</th><th>From</th><th>Shop</th><th>Wrapping</th><th>Status</th><th></th></tr></thead><tbody>${gifts.map(g=>`<tr>${state.selectingGifts?`<td class="select-cell"><input type="checkbox" data-select-gift="${escapeHTML(g.id)}" aria-label="Select ${escapeHTML(g.name)}" ${g.isOwner?'':'disabled title="Only the owner can share this gift"'} ${state.selectedGiftIds.has(g.id)?'checked':''}></td>`:''}<td><div class="gift-name">${escapeHTML(g.name)}</div>${g.comments?`<div class="gift-detail">${escapeHTML(g.comments)}</div>`:''}</td><td>${escapeHTML(g.event||'—')}</td><td>${nameCell(g.recipients)}</td><td>${nameCell(g.givers)}</td><td>${escapeHTML(g.shop||'—')}</td><td>${g.wrapType?`${escapeHTML(g.wrapType)}${g.wrapSize?`<div class="gift-detail">${escapeHTML(g.wrapSize)}</div>`:''}`:'<span class="muted">—</span>'}</td><td>${statusPill(g.status)}</td><td>${actions(g)}</td></tr>`).join('')}</tbody></table></div>`;
   }
   function groupedView(gifts, type) {
     if (type === 'people') return peopleView(gifts);
@@ -228,6 +230,13 @@
     $('filterRecipient').innerHTML='<option value="">Everyone</option>'+people.map(n=>`<option ${n===state.recipient?'selected':''}>${escapeHTML(n)}</option>`).join('');
     $('shopOptions').innerHTML=[...new Set(gifts.map(g=>g.shop).filter(Boolean))].sort().map(s=>`<option value="${escapeHTML(s)}">`).join('');
     const subset=filtered(gifts);
+    const visibleIds = new Set(subset.map(g=>g.id));
+    state.selectedGiftIds = new Set([...state.selectedGiftIds].filter(id=>visibleIds.has(id)));
+    $('selectionActions').hidden = state.view !== 'ideas';
+    $('selectGiftsBtn').textContent = state.selectingGifts ? 'Done selecting' : 'Select gifts';
+    $('shareSelectedBtn').hidden = !state.selectingGifts;
+    $('shareSelectedBtn').disabled = state.selectedGiftIds.size === 0;
+    $('shareSelectedBtn').textContent = `Share selected (${state.selectedGiftIds.size})`;
     $('viewContent').innerHTML=state.view==='admin'?await adminView():state.view==='ideas'?ideaView(subset):groupedView(subset,state.view);
     const sharedGifts = new Map(subset.filter(g=>!g.isOwner).map(g=>[g.id,g]));
     $('viewContent').querySelectorAll('[data-edit]').forEach(button=>{
@@ -243,8 +252,21 @@
     if(gift){$('giftName').value=gift.name;$('giftComments').value=gift.comments;$('giftEvent').value=gift.event||'';$('giftRecipients').value=gift.recipients.join(', ');$('giftGivers').value=gift.givers.join(', ');$('giftShop').value=gift.shop;$('giftStatus').value=gift.status;$('giftWrap').value=gift.wrapType;$('giftWrapSize').value=gift.wrapSize;}
     dialog.showModal(); $('giftName').focus();
   }
-  document.querySelectorAll('.nav-item').forEach(button=>button.addEventListener('click',()=>{state.view=button.dataset.view;render();}));
+  document.querySelectorAll('.nav-item').forEach(button=>button.addEventListener('click',()=>{state.view=button.dataset.view;state.selectingGifts=false;state.selectedGiftIds.clear();render();}));
   $('addGiftBtn').addEventListener('click',()=>openForm());
+  $('selectGiftsBtn').addEventListener('click',()=>{state.selectingGifts=!state.selectingGifts;if(!state.selectingGifts)state.selectedGiftIds.clear();render();});
+  $('shareSelectedBtn').addEventListener('click',async()=>{
+    if(!state.selectedGiftIds.size)return;
+    const gifts=await store.all();
+    await openBulkShareDialog(gifts.filter(g=>state.selectedGiftIds.has(g.id)));
+  });
+  $('viewContent').addEventListener('change',event=>{
+    const checkbox=event.target.closest('[data-select-gift]');
+    if(!checkbox)return;
+    if(checkbox.checked)state.selectedGiftIds.add(checkbox.dataset.selectGift);
+    else state.selectedGiftIds.delete(checkbox.dataset.selectGift);
+    render();
+  });
   $('viewContent').addEventListener('click', async event => {
     try {
       const edit=event.target.closest('[data-edit]'), del=event.target.closest('[data-delete]'), share=event.target.closest('[data-share]'), markBought=event.target.closest('[data-mark-bought]'), chooseWrap=event.target.closest('[data-wrap-type]'), chooseSize=event.target.closest('[data-wrap-size]');
@@ -268,11 +290,14 @@
     } catch (error) { alert(error.message); }
   });
   async function refreshShareList() {
-    const users = await api(`/api/gifts/${encodeURIComponent(shareGiftId)}/shares`);
+    const users = await api(`/api/gifts/${encodeURIComponent(shareGiftIds[0])}/shares`);
     $('shareList').innerHTML = users.length ? users.map(user=>`<div class="share-user"><span class="avatar">${escapeHTML(user.username.slice(0,1).toUpperCase())}</span><strong>${escapeHTML(user.username)}</strong><button type="button" data-remove-share="${user.id}" aria-label="Remove ${escapeHTML(user.username)}'s access" title="Remove access">×</button></div>`).join('') : '<p class="share-empty">No one else has access yet.</p>';
   }
   async function openShareDialog(gift) {
-    shareGiftId = gift.id;
+    shareGiftIds = [gift.id];
+    shareMode = 'single';
+    $('shareUsers').hidden = false;
+    $('bulkGiftSummary').hidden = true;
     $('shareTitle').textContent = `Share “${gift.name}”`;
     $('shareUsername').value = '';
     $('shareError').hidden = true;
@@ -280,11 +305,32 @@
     try { await refreshShareList(); }
     catch (error) { $('shareError').textContent = error.message; $('shareError').hidden = false; }
   }
+  async function openBulkShareDialog(gifts) {
+    if (!gifts.length) return;
+    shareGiftIds = gifts.map(g=>g.id);
+    shareMode = 'bulk';
+    $('shareUsers').hidden = true;
+    $('bulkGiftSummary').hidden = false;
+    $('shareTitle').textContent = `Share ${gifts.length} gifts`;
+    $('bulkGiftList').innerHTML = gifts.map(g=>`<li>${escapeHTML(g.name)}</li>`).join('');
+    $('shareUsername').value = '';
+    $('shareError').hidden = true;
+    shareDialog.showModal();
+  }
   $('shareForm').addEventListener('submit', async event => {
     event.preventDefault();
     $('shareError').hidden = true;
     try {
-      await api(`/api/gifts/${encodeURIComponent(shareGiftId)}/shares`, { method: 'POST', body: { username: $('shareUsername').value.trim() } });
+      if(shareMode==='bulk'){
+        const result=await api('/api/gifts/shares', { method: 'POST', body: { giftIds: shareGiftIds, username: $('shareUsername').value.trim() } });
+        shareDialog.close();
+        state.selectingGifts=false;
+        state.selectedGiftIds.clear();
+        await render();
+        alert(`Shared ${result.shared} gifts with ${result.username}.`);
+        return;
+      }
+      await api(`/api/gifts/${encodeURIComponent(shareGiftIds[0])}/shares`, { method: 'POST', body: { username: $('shareUsername').value.trim() } });
       $('shareUsername').value = '';
       await refreshShareList();
     } catch (error) { $('shareError').textContent = error.message; $('shareError').hidden = false; }
@@ -293,7 +339,7 @@
     const button = event.target.closest('[data-remove-share]');
     if (!button) return;
     try {
-      await api(`/api/gifts/${encodeURIComponent(shareGiftId)}/shares/${encodeURIComponent(button.dataset.removeShare)}`, { method: 'DELETE', body: {} });
+      await api(`/api/gifts/${encodeURIComponent(shareGiftIds[0])}/shares/${encodeURIComponent(button.dataset.removeShare)}`, { method: 'DELETE', body: {} });
       await refreshShareList();
     } catch (error) { $('shareError').textContent = error.message; $('shareError').hidden = false; }
   });

@@ -585,6 +585,35 @@ def remove_gift_share(gift_id: str, shared_user_id: int):
     return jsonify(ok=True)
 
 
+@app.post("/api/gifts/shares")
+@account_ready_required
+def add_bulk_gift_shares():
+    data = json_body()
+    gift_ids = data.get("giftIds")
+    username = data.get("username", "")
+    if not isinstance(gift_ids, list) or not gift_ids or len(gift_ids) > 500 or any(not isinstance(gift_id, str) for gift_id in gift_ids):
+        return jsonify(error="Select between 1 and 500 gifts to share."), 400
+    gift_ids = list(dict.fromkeys(gift_ids))
+    if not isinstance(username, str) or not USERNAME_RE.fullmatch(username.strip()):
+        return jsonify(error="Enter a valid Giftarino username."), 400
+    username = username.strip()
+    with db_session() as db:
+        placeholders = ",".join("?" for _ in gift_ids)
+        owned_count = db.execute(f"SELECT COUNT(*) FROM gifts WHERE user_id=? AND id IN ({placeholders})",
+                                 [current_user.id, *gift_ids]).fetchone()[0]
+        if owned_count != len(gift_ids):
+            abort(404)
+        target = db.execute("SELECT id,username FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone()
+        if not target:
+            return jsonify(error="No account has that username."), 404
+        if str(target["id"]) == current_user.id:
+            return jsonify(error="You already have access to your gifts."), 400
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        db.executemany("INSERT OR IGNORE INTO gift_shares(gift_id,user_id,created_at) VALUES(?,?,?)",
+                       [(gift_id, target["id"], now) for gift_id in gift_ids])
+    return jsonify(username=target["username"], shared=len(gift_ids)), 201
+
+
 @app.post("/api/gifts/import")
 @account_ready_required
 def import_gifts():
